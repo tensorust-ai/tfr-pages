@@ -1,5 +1,6 @@
 """Static TFR pages for uas.tensorust.com/tfr from the free FAA TFR feed (github.com/Mattbusel/faa-tfr-geojson).
 python build.py [--tfr tfr.json] [--airports airports.csv] [--out site]. Standard library only."""
+import airspace_pages
 import argparse, csv, datetime as dt, html, json, math, re, urllib.request
 from pathlib import Path
 
@@ -107,12 +108,12 @@ a{color:var(--acc)}.mut{color:var(--mut)}table{border-collapse:collapse;width:10
 .box{border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:24px 0}.shape{width:100%;max-width:420px;height:auto}.shape polygon{fill:rgba(181,71,8,.12);stroke:var(--warn);stroke-width:2}
 pre{white-space:pre-wrap;font:13px/1.5 ui-monospace,Consolas,monospace;border:1px solid var(--line);padding:12px;border-radius:8px}"""
 
-def page(out, name, title, desc, body, ld, now):
+def page(out, name, title, desc, body, ld, now, pro=PRO):
     (out / f"{name}.html").write_text(f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{e(title)}</title><meta name="description" content="{e(desc)}"><link rel="canonical" href="{SITE}{'' if name == 'index' else '/' + name}">
 <script type="application/ld+json">{json.dumps(ld)}</script><style>{CSS}</style></head><body><main>
 <p class="mut"><a href="/">UAS Pro</a> / <a href="/tfr">TFRs today</a></p>{body}
-<div class="box"><b>Flying near restricted airspace?</b> UAS Pro checks your planned and live drone tracks against every TFR and pushes an alert to your webhook, Slack or Teams when one is issued over your sites. <a href="{PRO}">See UAS Pro</a>.</div>
+<div class="box"><b>Flying near restricted airspace?</b> UAS Pro checks your planned and live drone tracks against every TFR and pushes an alert to your webhook, Slack or Teams when one is issued over your sites. <a href="{pro}">See UAS Pro</a>.</div>
 <p class="mut">Data: FAA tfr.faa.gov via the free <a href="https://github.com/Mattbusel/faa-tfr-geojson">faa-tfr-geojson</a> feed (CC BY 4.0 compilation), rebuilt every 3 hours; this page built {now:%b %d %Y %H:%M} UTC. Not an official FAA product: confirm with the FAA and the NOTAM text before flight.</p>
 </main></body></html>""", encoding="utf-8")
 
@@ -190,6 +191,13 @@ def main():
         ld = {"@context": "https://schema.org", "@graph": [{"@type": "Airport", "name": nm_, "iataCode": code, "geo": {"@type": "GeoCoordinates", "latitude": float(p["latitude_deg"]), "longitude": float(p["longitude_deg"])}}, faq(q)]}
         page(out, f"near-{code.lower()}", f"TFRs near {city} ({code}) today: {len(within)} within {NEAR_NM} nm", ans[:155], body, ld, now)
         urls.append(f"near-{code.lower()}")
+    # Drone airspace pages for every US public-use airport, city and state (airspace_pages.py)
+    tdist = lambda la, lo, t: min((x for x in (dist(la, lo, ar) for ar in t["areas"]) if x is not None), default=None)
+    try:
+        aslugs, states = airspace_pages.build(out, page, faq, now, [t for t in geo if t["_live"]], tdist, slug, place, kind, NEAR_NM)
+        urls += aslugs
+    except Exception as ex:  # FAA open data down: keep publishing the TFR pages; the airport pages return on the next run
+        print("airspace pages skipped:", ex); states = []
     # Index
     live = [t for t in tfrs if t["_live"]]
     order = {"active": 0, "upcoming": 1, "expired": 2}
@@ -201,6 +209,7 @@ def main():
     body = f"""<h1>Temporary flight restrictions (TFRs) today</h1>
 <p><b>{act}</b> TFRs in effect and {sum(t['_status'] == 'upcoming' for t in live)} scheduled, of {len(live)} on the FAA list as of {now:%b %d %Y %H:%M} UTC ({', '.join(f'{v} {k}' for k, v in sorted(by_type.items(), key=lambda x: -x[1]))}).</p>
 <table><thead><tr><th>NOTAM</th><th>Where</th><th>Type</th><th>Status</th><th>Altitudes</th><th>Until</th></tr></thead><tbody>{rows}</tbody></table>
+{('<h2>Drone airspace by state</h2><p>' + ' · '.join(f'<a href="/tfr/drone-airspace-{x.lower()}">{airspace_pages.STATES.get(x, x)}</a>' for x in states) + '</p>') if states else ''}
 <h2>TFRs near major airports</h2><p>{' · '.join(f'<a href="/tfr/near-{p["iata_code"].lower()}">{e(p["municipality"])} ({p["iata_code"]})</a>' for p in sorted(airports, key=lambda p: p['municipality']))}</p>"""
     ld = {"@context": "https://schema.org", "@type": "Dataset", "name": "FAA temporary flight restrictions today", "url": SITE, "dateModified": now.isoformat(), "isAccessibleForFree": True, "license": "https://creativecommons.org/licenses/by/4.0/", "creator": {"@type": "Organization", "name": "Tensorust LLC"},
           "distribution": [{"@type": "DataDownload", "encodingFormat": "application/geo+json", "contentUrl": "https://github.com/Mattbusel/faa-tfr-geojson/releases/latest/download/tfr.geojson"}]}
