@@ -6,7 +6,7 @@ Data, all public FAA sources read from the FAA's ArcGIS open data (services6.arc
   Class_Airspace             Class B, C, D and surface Class E areas: which ones cover the airport reference point
   FAA_UAS_FacilityMap_Data   UAS facility map (LAANC) grid ceilings around each airport, counted per ceiling
 and the live TFR list already loaded by build.py. Standard library only."""
-import json, math, re, urllib.parse, urllib.request
+import datetime as dt, gzip, json, math, os, re, time, urllib.error, urllib.parse, urllib.request
 import html as H
 
 ARC = "https://services6.arcgis.com/ssFJjBXIUyZDrSYZ/arcgis/rest/services"
@@ -29,8 +29,18 @@ def query(svc, **kw):
     while True:
         kw["resultOffset"] = off
         u = f"{ARC}/{svc}/FeatureServer/0/query?" + urllib.parse.urlencode(kw)
-        with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "tfr-pages"}), timeout=180) as r:
-            d = json.loads(r.read().decode("utf-8"))
+        for attempt in range(6):  # the FAA org has a shared per-minute quota: wait it out on 429
+            try:
+                with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "tfr-pages"}), timeout=180) as r:
+                    d = json.loads(r.read().decode("utf-8"))
+            except urllib.error.HTTPError as ex:
+                if ex.code != 429 or attempt == 5:
+                    raise
+                d = {"error": {"code": 429}}
+            if (d.get("error") or {}).get("code") == 429 and attempt < 5:
+                time.sleep(65)
+                continue
+            break
         if "error" in d:
             raise RuntimeError(f"{svc}: {d['error']}")
         f = d.get("features") or []
@@ -40,7 +50,27 @@ def query(svc, **kw):
             return out
 
 
+CACHE = "state/faa-airspace.json.gz"
+
+
 def load():
+    """FAA data changes on a 28/56-day cycle: fetch at most once a day, keep the last good copy in state/."""
+    cached = json.loads(gzip.decompress(open(CACHE, "rb").read())) if os.path.exists(CACHE) else None
+    if cached and time.time() - dt.datetime.fromisoformat(cached["at"]).timestamp() < 20 * 3600:
+        return tuple(cached["data"])
+    try:
+        got = fetch()
+        os.makedirs("state", exist_ok=True)
+        open(CACHE, "wb").write(gzip.compress(json.dumps({"at": dt.datetime.now(dt.timezone.utc).isoformat(), "data": got}, separators=(",", ":")).encode()))
+        return got
+    except Exception as ex:
+        if cached:
+            print("FAA open data unavailable, using the cached copy from", cached["at"], ex)
+            return tuple(cached["data"])
+        raise
+
+
+def fetch():
     apts = query("US_Airport", where="PRIVATEUSE=0 AND OPERSTATUS='OPERATIONAL' AND COUNTRY='UNITED STATES'", outFields="IDENT,NAME,SERVCITY,STATE,TYPE_CODE,ICAO_ID,ELEVATION,IAPEXISTS,MIL_CODE",
                  returnGeometry="true", outSR="4326", resultRecordCount=1000, orderByFields="OBJECTID")
     cls = query("Class_Airspace", where="CLASS IN ('B','C','D') OR (CLASS='E' AND LOCAL_TYPE LIKE '%E2%')", outFields="IDENT,CLASS,LOCAL_TYPE,NAME,UPPER_VAL,UPPER_UOM,LOWER_VAL,LOWER_UOM,LOWER_CODE,WKHR_CODE",

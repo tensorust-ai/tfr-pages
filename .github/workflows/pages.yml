@@ -29,7 +29,7 @@ jobs:
         run: |
           git config user.name "tensorust-bot"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add state/seen.json
+          git add state
           git diff --cached --quiet && exit 0
           git commit -m "seen: $(date -u +%FT%H:%MZ)"
           for i in 1 2 3; do git fetch -q origin main && git rebase -q -X theirs origin/main && git push -q && exit 0; sleep 5; done
